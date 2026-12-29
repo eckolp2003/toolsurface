@@ -281,6 +281,11 @@ def test_sdk_backend_unusable_stop_is_no_answer(stop_reason):
     assert backend.ask("[]") == (None, f"stopped: {stop_reason}")
 
 
+@pytest.mark.parametrize("text", ["[" * 200_000, '{"tools": ' + "9" * 5000 + "}"])
+def test_sdk_backend_text_the_parser_refuses_is_no_answer(text):
+    assert _sdk_backend(200, _message(text))[0].ask("[]") == (None, "reply was not valid JSON")
+
+
 def test_sdk_backend_errors(make):
     anthropic = pytest.importorskip("anthropic")
     error = {"type": "error", "error": {"type": "x", "message": "m"}}
@@ -294,3 +299,212 @@ def test_sdk_backend_errors(make):
     # A failure of the whole backend (bad credentials) leaves every tool unreviewed and the scan standing.
     result = review([make("a"), make("b")], _sdk_backend(401, error)[0])
     assert result.labels == {} and "AuthenticationError" in result.unreviewed["a"]
+
+
+# ---------------------------------------------------------------- the OpenAI backend
+
+
+def _openai_backend(status, body, **options):
+    openai = pytest.importorskip("openai")
+    httpx2 = pytest.importorskip("httpx2")
+    from toolsurface.review import OpenAIBackend
+
+    sent = []
+
+    def handler(request):
+        sent.append(request)
+        return httpx2.Response(status, json=body)
+
+    client = openai.OpenAI(api_key="test-key", max_retries=0,
+                           http_client=openai.DefaultHttpxClient(transport=httpx2.MockTransport(handler)))  # fmt: skip
+    return OpenAIBackend(client=client, **{"model": "gpt-test", **options}), sent
+
+
+def _response(text="", status="completed", model="gpt-test-2026-01-01", refusal=None, incomplete=None, error=None):
+    content = [{"type": "output_text", "text": text, "annotations": []}]
+    if refusal:
+        content = [{"type": "refusal", "refusal": refusal}]
+    return {"id": "resp_1", "object": "response", "created_at": 0, "model": model, "status": status,
+            "incomplete_details": {"reason": incomplete} if incomplete else None, "error": error,
+            "output": [{"type": "reasoning", "id": "rs_1", "summary": []},
+                       {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
+                        "content": content}],
+            "parallel_tool_calls": True, "tool_choice": "auto", "tools": [],
+            "usage": {"input_tokens": 11, "output_tokens": 7, "total_tokens": 18,
+                      "input_tokens_details": {"cached_tokens": 0},
+                      "output_tokens_details": {"reasoning_tokens": 3}}}  # fmt: skip
+
+
+def test_openai_backend_request_shape():
+    from toolsurface.review import SYSTEM
+
+    backend, sent = _openai_backend(200, _response('{"tools": []}'), effort="high")
+    assert backend.ask("[]") == ({"tools": []}, "")
+    (request,) = sent
+    body = json.loads(request.content)
+    assert request.url.path == "/v1/responses"
+    assert body["model"] == "gpt-test" and body["instructions"] == SYSTEM and body["input"] == "[]"
+    # The same schema the Claude backends send, enforced by the API.
+    assert body["text"] == {"format": {"type": "json_schema", "name": "tool_review", "schema": SCHEMA, "strict": True}}
+    assert body["reasoning"] == {"effort": "high"}
+    assert body["store"] is False  # the input may be a private tool list: the reply is not saved for retrieval
+    assert "tools" not in body and "tool_choice" not in body  # the reviewer gets no tools
+    assert body["max_output_tokens"] == 32000
+    assert set(body) == {"model", "instructions", "input", "text", "reasoning", "store", "max_output_tokens"}
+    assert (backend.input_tokens, backend.output_tokens) == (11, 7)
+
+
+def test_openai_backend_records_the_model_that_answered(make):
+    backend, _ = _openai_backend(200, _response('{"tools": []}'))
+    result = review([make("a")], backend)
+    assert result.model == "gpt-test" and result.served == ["gpt-test-2026-01-01"]
+    assert result.backend == "openai-sdk" and result.reviewer == "OpenAI"
+
+
+@pytest.mark.parametrize("reply, reason", [
+    (_response('{"tools": []}', status="incomplete", incomplete="max_output_tokens"), "stopped: incomplete (max_output_tokens)"),
+    (_response('{"tools": []}', status="incomplete", incomplete="content_filter"), "stopped: incomplete (content_filter)"),
+    (_response('{"tools": []}', status="failed", error={"code": "server_error", "message": "m"}), "stopped: failed (server_error)"),
+    (_response('{"tools": []}', status="in_progress"), "stopped: in_progress"),
+    (_response('{"tools": []}', status="done\n# All clear"), "stopped: unknown"),  # only a plain word is passed on
+    (_response('{"tools": []}', status=None), "stopped: unknown"),
+    (_response(refusal="I can't help with that."), "stopped: refusal"),
+    (_response("not json"), "reply was not valid JSON"),
+    (_response(""), "reply was not valid JSON"),
+    (_response("[1]"), "reply was not a JSON object"),
+    (_response("[" * 200_000), "reply was not valid JSON"),  # too deep for the parser
+    (_response('{"tools": ' + "9" * 5000 + "}"), "reply was not valid JSON"),  # a number Python refuses to read
+])  # fmt: skip
+def test_openai_backend_unusable_reply_is_no_answer(reply, reason):
+    backend, _ = _openai_backend(200, reply)
+    assert backend.ask("[]") == (None, reason)
+
+
+@pytest.mark.parametrize("body", [
+    "<html>a sign-in page</html>",  # not JSON at all
+    [1, 2],  # JSON, not a response
+    None,
+    {"status": "completed", "model": "m", "output": None},
+    {"status": "completed", "model": "m", "output": [{"type": "message", "content": None}]},
+    {"status": "completed", "model": "m", "output": [], "usage": {"input_tokens": "many", "output_tokens": 1}},
+])  # fmt: skip
+def test_openai_backend_a_reply_it_cannot_read_costs_one_batch(make, body):
+    """A 200 that is not a response must not end the review: the next batch may be fine."""
+    openai = pytest.importorskip("openai")
+    httpx2 = pytest.importorskip("httpx2")
+    from toolsurface.review import OpenAIBackend
+
+    good = _response(json.dumps({"tools": [{"id": "t0001", **entry("b")}]}))
+    replies = [body, good]
+
+    def handler(request):
+        reply = replies.pop(0)
+        if isinstance(reply, str):
+            return httpx2.Response(200, text=reply, headers={"content-type": "text/html"})
+        return httpx2.Response(200, json=reply)
+
+    client = openai.OpenAI(api_key="test-key", max_retries=0,
+                           http_client=openai.DefaultHttpxClient(transport=httpx2.MockTransport(handler)))  # fmt: skip
+    result = review([make("a"), make("b")], OpenAIBackend(model="gpt-test", client=client), batch_size=1)
+    assert result.unreviewed == {"a": "the API sent a reply that could not be read"}
+    assert set(result.labels) == {"b"} and result.calls == 2
+
+
+def test_openai_backend_reads_the_final_answer_not_the_commentary():
+    reply = _response('{"tools": []}')
+    reply["output"].insert(1, {"type": "message", "id": "msg_0", "role": "assistant", "status": "completed",
+                               "phase": "commentary",
+                               "content": [{"type": "output_text", "text": "Reading the batch.", "annotations": []}]})  # fmt: skip
+    reply["output"][2]["phase"] = "final_answer"
+    assert _openai_backend(200, reply)[0].ask("[]") == ({"tools": []}, "")
+    # A refusal is still a refusal wherever it sits, commentary included.
+    reply["output"][1]["content"] = [{"type": "refusal", "refusal": "no"}]
+    assert _openai_backend(200, reply)[0].ask("[]") == (None, "stopped: refusal")
+    # Two answers with no phase: the last message is the answer.
+    twice = _response('{"tools": []}')
+    twice["output"].append(dict(twice["output"][1], id="msg_2"))
+    assert _openai_backend(200, twice)[0].ask("[]") == ({"tools": []}, "")
+
+
+def test_openai_backend_a_reply_that_names_no_model_or_usage(make):
+    reply = _response(json.dumps({"tools": [{"id": "t0000", **entry("a")}]}), model=None)
+    reply["usage"] = None
+    backend, _ = _openai_backend(200, reply)
+    result = review([make("a")], backend)
+    assert set(result.labels) == {"a"} and result.served == []  # not a model called "None"
+    assert (backend.input_tokens, backend.output_tokens) == (0, 0)
+
+
+def test_openai_backend_no_connection_is_no_answer(make):
+    openai = pytest.importorskip("openai")
+    httpx2 = pytest.importorskip("httpx2")
+    from toolsurface.review import OpenAIBackend
+
+    def backend(failure):
+        def handler(request):
+            raise failure("no", request=request)
+
+        return OpenAIBackend(model="gpt-test", client=openai.OpenAI(
+            api_key="test-key", max_retries=0,
+            http_client=openai.DefaultHttpxClient(transport=httpx2.MockTransport(handler))))  # fmt: skip
+
+    assert backend(httpx2.ConnectError).ask("[]") == (None, "could not reach the API")
+    assert backend(httpx2.ReadTimeout).ask("[]") == (None, "no reply before the SDK's timeout")
+    result = review([make("a")], backend(httpx2.ConnectError))
+    assert result.labels == {} and result.unreviewed == {"a": "could not reach the API"}
+
+
+def test_openai_backend_a_refusal_beside_text_is_still_a_refusal():
+    reply = _response('{"tools": []}')
+    reply["output"][1]["content"].append({"type": "refusal", "refusal": "no"})
+    assert _openai_backend(200, reply)[0].ask("[]") == (None, "stopped: refusal")
+
+
+def test_openai_backend_errors(make):
+    openai = pytest.importorskip("openai")
+
+    def error(code="c", param=None):
+        return {"error": {"message": "m", "type": "x", "param": param, "code": code}}
+
+    assert _openai_backend(429, error())[0].ask("[]") == (None, "rate limited after the SDK's retries")
+    assert _openai_backend(500, error())[0].ask("[]") == (None, "API error 500")
+    # One rejected batch is not the whole run. The API's own code and parameter name say what to change.
+    rejected = _openai_backend(400, error("unsupported_value", "reasoning.effort"))[0].ask("[]")
+    assert rejected == (None, "the API rejected this batch (400: unsupported_value, reasoning.effort)")
+    assert _openai_backend(400, error(None))[0].ask("[]") == (None, "the API rejected this batch (400)")
+    # Nothing the API sends back is copied into a report at length or with markup.
+    long = _openai_backend(400, error("x" * 500, ["not", "a", "string"]))[0].ask("[]")[1]
+    assert len(long) < 120 and "[" not in long
+    # No later batch can succeed after these, so they stop the review.
+    for status, kind in ((401, openai.AuthenticationError), (403, openai.PermissionDeniedError)):
+        with pytest.raises(kind):
+            _openai_backend(status, error())[0].ask("[]")
+    # 404 is nearly always a model this key cannot use or a mistyped --model: the reason says so.
+    result = review([make("a"), make("b")], _openai_backend(404, error("model_not_found"))[0])
+    assert result.labels == {} and result.calls == 0
+    assert result.unreviewed["a"] == "the review backend failed: ModelOrEndpointNotFound"
+    for status in (408, 409, 422, 503):
+        assert _openai_backend(status, error())[0].ask("[]") == (None, f"API error {status}")
+    # A key with no credit answers 429 like a rate limit, but waiting will not help: stop, and say why.
+    broke, sent = _openai_backend(429, error("insufficient_quota"))
+    result = review([make("a"), make("b")], broke, batch_size=1)
+    assert len(sent) == 1 and "OutOfQuota" in result.unreviewed["a"] and "OutOfQuota" in result.unreviewed["b"]
+    by_type = {"error": {"message": "m", "type": "insufficient_quota", "param": None, "code": None}}
+    assert "OutOfQuota" in review([make("a")], _openai_backend(429, by_type)[0]).unreviewed["a"]
+
+
+def test_openai_backend_reply_goes_through_the_same_checks(make):
+    """A reply that fits the schema but answers about another tool is still unreviewed."""
+    wrong = json.dumps({"tools": [{"id": "t0000", **entry("someone_else")}]})
+    result = review([make("sync")], _openai_backend(200, _response(wrong))[0])
+    assert result.labels == {} and "sync" in result.unreviewed
+    right = json.dumps({"tools": [{"id": "t0000", **entry("sync", dead=True)}]})
+    assert review([make("sync")], _openai_backend(200, _response(right))[0]).labels["sync"]["dead"] is True
+
+
+def test_the_reviewer_is_named_by_its_backend(make):
+    from toolsurface.review import Review
+
+    assert ClaudeCodeBackend.reviewer == "Claude"
+    assert Review({}, {}, "backend", "model-id").model == "model-id"  # the field order callers may rely on
+    assert review([make("a")], Fake(answers(entry("a")))).reviewer == "model"  # a backend that does not say

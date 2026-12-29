@@ -61,15 +61,16 @@ def evaluate(tools: list[Tool], truth: dict[str, dict], backend=None) -> dict[st
     }
     if backend is not None:
         result = review(tools, backend, alone=suspects(tools, findings))
-        rows["judgment rules, Claude review"] = score(
+        rows[f"judgment rules, {result.reviewer} review"] = score(
             _by_tool(review_findings(tools, result.labels)), truth, "rules", JUDGMENT_RULES
         )
-        rows["capabilities, Claude review"] = score(
+        rows[f"capabilities, {result.reviewer} review"] = score(
             {name: set(label["capabilities"]) for name, label in result.labels.items()}, truth, "caps"
         )
         rows["_unreviewed"] = result.unreviewed
         rows["_reviewed"] = f"{len(result.labels)} of {len(tools)}"
         rows["_cost_usd"] = getattr(backend, "cost_usd", None)
+        rows["_tokens"] = (getattr(backend, "input_tokens", 0), getattr(backend, "output_tokens", 0))
     return rows
 
 

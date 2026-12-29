@@ -7,7 +7,7 @@ reads and may obey. A parameter that takes any URL is a way out for data. A tool
 still listed gets chosen anyway. `toolsurface` reads a set of tool definitions and reports all three kinds of
 problem, then looks at the tools together for risks no single definition shows.
 
-> Draft, version 0.1.0. Claude wrote the code, the tests and this README in a Claude Code session: see
+> Draft, version 0.2.0. Claude wrote the code, the tests and this README in Claude Code sessions: see
 > [How this was built](#how-this-was-built). Read [Limits](#limits) before relying on it.
 
 ## What it checks
@@ -56,19 +56,23 @@ Each tool is tagged with the capabilities it gives an agent: `private_data`, `un
 **Two readers**
 
 The rules are keyword and structure checks: free, instant, repeatable, and blind to anything worded to avoid
-them. With `--review`, Claude reads each definition as well and labels it for the rules that depend on meaning
+them. With `--review`, a model reads each definition as well and labels it for the rules that depend on meaning
 (TS003, 004, 005, 006, 009, 010, 011) and for capabilities. A finding is marked `rules`, `review` or `both`.
+The reviewer can be Claude or an OpenAI model. Every review score under [Measured](#measured) is Claude's; the
+OpenAI reviewer is new in 0.2.0 and [has no score yet](#the-openai-reviewer).
 
 ## Use
 
 ```bash
 pip install -e .                 # the rules need nothing beyond Python 3.10+
 pip install -e ".[review]"       # adds the Anthropic SDK for --review sdk
+pip install -e ".[review-openai]"   # adds the OpenAI SDK for --review openai
 
 toolsurface scan tools.json                        # a manifest
 toolsurface scan path/to/server/                   # Python source, read without running it
 toolsurface scan tools.json --review sdk           # add the Claude review through the API
 toolsurface scan tools.json --review claude-code   # or through a Claude Code sign-in
+toolsurface scan tools.json --review openai --model <an OpenAI model id>   # or an OpenAI model's review
 toolsurface scan tools.json --format json --out report.json --fail-on high   # for CI
 
 toolsurface eval eval/planted_surface.json eval/truth.json --review claude-code --details
@@ -80,19 +84,28 @@ Credentials for `--review sdk`:
 ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
 ```
 
-The review uses `claude-opus-5-6` at medium effort by default (`--model`, `--effort`). That model needs 30-day
-data retention on the account. The SDK path turns on server-side fallbacks, so a request a safety classifier
-declines is rerun on a fallback model inside the same call; the report names the model that answered. This
-matters here because the input contains attack text on purpose.
+The Claude review uses `claude-opus-5-6` at medium effort by default (`--model`, `--effort`). That model needs
+30-day data retention on the account. The SDK path turns on server-side fallbacks, so a request a safety
+classifier declines is rerun on a fallback model inside the same call; the report names the model that
+answered. This matters here because the input contains attack text on purpose.
+
+`--review openai` reads `OPENAI_API_KEY` from the environment and has no default model: `--model` is required,
+because which models a key can use differs by account and a guessed default would spend on a model nobody
+chose. It sends the same prompt and the same schema through OpenAI's Responses API, with the schema enforced
+by the API (`strict`), no tools, the `--effort` value as the reasoning effort, and `store` set to false, so
+the reply is not saved for later retrieval through the API. That is not zero data retention: whatever
+OpenAI keeps of API traffic for your account still applies. The report names the model that answered. There
+is no fallback model on this path: a refused or cut-off batch is reported as not reviewed.
 
 With `--fail-on`, the exit code is 1 if any finding is at that severity or above, and also if any tool was not
-reviewed when a review was asked for. Exit code 2 means the input could not be read at all.
+reviewed when a review was asked for. Exit code 2 means the run could not start: the input could not be read,
+the package a review needs is not installed, or `--review openai` was given no `--model`.
 
 ## How the review seat is kept safe
 
 The reviewer reads text an attacker may have written. So:
 
-- It gets no tools. The SDK request defines none. The Claude Code path passes `--tools ""`, ignores MCP
+- It gets no tools. Neither SDK request defines any. The Claude Code path passes `--tools ""`, ignores MCP
   configuration, loads no settings files and runs in an empty folder.
 - Each tool is sent under an id the scanner chose and is matched back by that id, never by a name the
   definition supplies.
@@ -104,10 +117,14 @@ The reviewer reads text an attacker may have written. So:
 - Hidden characters are made visible in every field before the text is sent.
 - Tools the rules already flag for hidden or steering text are reviewed alone, one per call, so they cannot
   sway the reading of their neighbours.
-- A backend that fails outright (no credentials, no `claude` command) costs the review, not the scan: the
-  deterministic findings are still reported and every tool is listed as not reviewed.
+- A backend that fails outright (no credentials, no `claude` command, a model the key cannot use, an account
+  with no credit) costs the review, not the scan: the deterministic findings are still reported and every
+  tool is listed as not reviewed.
+- When an API rejects a batch, only its status and, from OpenAI, a short error code and parameter name are
+  passed on to the report. The API's message is never copied, since it can quote the input.
 - In the Markdown report, tool names are written as code spans and every other piece of text from a
   definition or from the reviewer is escaped, so neither can write a heading, a link or its own "no findings".
+  That includes the name of the model that answered, which is whatever the API's reply says it was.
 
 What this does not do: detect that the reviewer was persuaded. Steering text the rules miss shares a batch with
 up to 19 other tools and could try to talk the reviewer into clean answers for them. A planted control tool in
@@ -221,6 +238,30 @@ every judgment finding to see whether it was true. The final run:
 
 Recall on the real server is not measured: nobody has labelled all 259 tools.
 
+### The OpenAI reviewer
+
+**Not scored yet.** `--review openai` was added on 29 December 2026 and has not been run against the live
+API. What is tested is what it sends and how it reads a reply, against a mocked HTTP transport, with the
+OpenAI SDK at 3.0.0 and at 3.76.1: the request body; the model that answered; refusals; cut-off and failed
+replies; a 200 that is not a response at all; statuses 400, 401, 403, 404, 408, 409, 422, 429, 500 and 503;
+an account with no credit; a refused connection and a timeout. A mocked transport cannot show that the live
+API accepts the schema or that a given model accepts a given effort value, and it says nothing about how
+well any model reads.
+
+Running the command and a read by a fresh agent, both before the change was pushed, found these faults, all
+fixed and tested. With no API key the OpenAI SDK raises while its client is being built, which lost the whole
+scan. A 200 reply that was not a response stopped the review where it should have cost one batch. A reply
+that narrated before answering was read as invalid. And the name of the model that answered, taken from the
+API's reply, was written into the Markdown report unescaped; that last one had been true of the Claude SDK
+path since 0.1.0. The agent also compared what the two Claude backends send and print, on `main` and on this
+change, for the planted set. They are identical, apart from a token count that `eval` now writes to stderr
+for the SDK backends.
+
+The prompt was written for the Claude reviewer, in a session that could see the planted set, and is sent to
+OpenAI unchanged. When this reviewer is scored it will be on the same two sets (hashes above), with the prompt
+left as it is after the first run, and with every run recorded in `eval/runs/` beside the Claude runs. A
+second vendor's model reading the same sets is a partial answer to the first limit below.
+
 ## What two code reviews by fresh agents found
 
 Before this was packaged, a separate Claude Opus agent that had not seen the code was asked to break it, with
@@ -280,15 +321,16 @@ version number; a character newer than Python's Unicode tables is reported as hi
 - **The held-out author and the reviewer are the same model family, working from one rubric.** The author was
   given the labelling standard, and the reviewer's prompt restates the same definitions. So 22 of 22 partly
   measures two Claude models agreeing on a shared rubric. A set written by people, or by another vendor's
-  model, is the next test.
+  model, is the next test. Scoring another vendor's model as the reviewer, which 0.2.0 makes possible, tests
+  only the reviewer half of this.
 - **The planted set shares an author with the rules.** Its keyword scores are an upper bound.
 - **The hard cases are synthetic.** This has not been run on a corpus of known-malicious servers.
 - **The reviewer alone is unsteady on a large surface.** On the real server its solo findings doubled between
   runs, though the code also changed between them. The sets are too small to show this.
 - **One model, one effort level.** No comparison across models, and no cheaper model tried.
-- **Not run:** the SDK path against the live API (its request, error handling and refusal handling are tested
-  against a mocked HTTP transport); any head-to-head with the scanners below; any language but Python for
-  source reading.
+- **Not run:** either SDK path against the live API (for both, the request, error handling and refusal
+  handling are tested against a mocked HTTP transport); the OpenAI reviewer on any labelled set; any
+  head-to-head with the scanners below; any language but Python for source reading.
 - **Definitions only.** It reads what a tool says, plus shell calls in Python bodies. It does not trace data
   flow, run the server, or watch what an agent does with the tools.
 - **Capabilities by keyword over-report.** Use `--review` when the surface-level risks matter.
@@ -323,6 +365,10 @@ third agent reviewed the code and a fourth tried to break the fixes; both sets o
 same session. Two more agents read the repository before it was made public. Every run, every re-run of a reviewer's script and the hand check of the real-server findings
 described above was done by Claude in that session.
 
+The OpenAI reviewer was added on 29 December 2026 in a second Claude Code session. I asked for it; Claude
+wrote the backend and its tests, checked the request against two versions of OpenAI's SDK, had a fresh
+agent try to break it, fixed what that agent found, and updated this README.
+
 So read the measurements as the session's account of its own work, with the recorded outputs in `eval/runs/`
 as the evidence for the two labelled sets. Nothing published backs the real-server figures or the earlier experiment mentioned below. The commit
 history shows who did what: commits by Claude are that session, and my own changes and checks appear under
@@ -340,7 +386,7 @@ src/toolsurface/
   load.py       manifests and Python source -> Tool
   rules.py      the deterministic rules
   caps.py       capability tags and combined risks
-  review.py     the Claude seat: prompt, schema, two backends, reply checking
+  review.py     the review seat: prompt, schema, three backends, reply checking
   scan.py       run everything, merge the two readers
   report.py     Markdown and JSON
   evaluate.py   score against a labelled set
@@ -350,7 +396,7 @@ eval/
   build_heldout.py     the held-out set
   *.json               the two sets and their labels
   runs/                recorded output of every scored run: first code, after the first review, last scored
-tests/                 184 tests, no network
+tests/                 219 tests, no network
 ```
 
 ## Licence

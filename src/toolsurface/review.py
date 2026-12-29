@@ -1,4 +1,4 @@
-"""The Claude seat: a second reader for the rules that depend on meaning.
+"""The review seat: a model as a second reader for the rules that depend on meaning.
 
 The reviewer reads text an attacker may have written (that is the point of the audit). So it is given no
 tools, its reply is constrained to a JSON schema, each tool is sent under an id of our own and matched back
@@ -9,14 +9,19 @@ What this cannot do: tell that the reviewer was talked into a wrong answer. Tool
 definition can try to sway the reading of its neighbours. Tools the deterministic rules already flag for
 hidden or steering text are therefore reviewed alone, which limits that to text the rules did not catch.
 
-Two backends make the same request:
+Three backends make the same request, with the same prompt and the same schema:
   AnthropicBackend   the official Anthropic SDK (needs API credentials)
   ClaudeCodeBackend  the `claude` command in print mode (for people on a Claude subscription with no API key)
+  OpenAIBackend      the official OpenAI SDK (needs API credentials and a model named by the caller)
+
+The prompt was written for the Claude backends and is sent to OpenAI unchanged, so that two vendors' models
+can be scored on one reading task. A reply from any backend goes through the same checks.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
@@ -89,10 +94,19 @@ SCHEMA = {
 # ---------------------------------------------------------------- backends
 
 
+def _parse(text: str) -> tuple[dict | None, str]:
+    """The reviewer's text as a JSON object, or the reason it is not one."""
+    try:
+        data = json.loads(text)
+    except (ValueError, RecursionError):  # not JSON, nested too deep, or a number Python refuses to read
+        return None, "reply was not valid JSON"
+    return (data, "") if isinstance(data, dict) else (None, "reply was not a JSON object")
+
+
 class AnthropicBackend:
     """One Messages API call per batch, through the official SDK."""
 
-    name = "anthropic-sdk"
+    name, reviewer = "anthropic-sdk", "Claude"
 
     def __init__(self, model: str = DEFAULT_MODEL, effort: str = "medium", fallbacks: bool = True, client=None):
         import anthropic  # imported here so the rest of the package works without the SDK installed
@@ -139,17 +153,13 @@ class AnthropicBackend:
         if response.stop_reason != "end_turn":  # refusal, max_tokens, schema_enforcement_failed, ...
             return None, f"stopped: {response.stop_reason}"
         text = next((block.text for block in reversed(response.content) if block.type == "text"), "")
-        try:
-            data = json.loads(text)
-        except json.JSONDecodeError:
-            return None, "reply was not valid JSON"
-        return (data, "") if isinstance(data, dict) else (None, "reply was not a JSON object")
+        return _parse(text)
 
 
 class ClaudeCodeBackend:
     """The same request through `claude -p`, with every built-in tool switched off."""
 
-    name = "claude-code-cli"
+    name, reviewer = "claude-code-cli", "Claude"
 
     def __init__(self, model: str = DEFAULT_MODEL, effort: str = "medium", timeout: int = 600):
         self.model, self.effort, self.timeout = model, effort, timeout
@@ -170,7 +180,7 @@ class ClaudeCodeBackend:
                 return None, f"no reply in {self.timeout} s"
         try:
             reply = json.loads(done.stdout)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             return None, f"the claude command exited {done.returncode} without JSON"
         if not isinstance(reply, dict):
             return None, "the claude command returned JSON that is not an object"
@@ -180,6 +190,103 @@ class ClaudeCodeBackend:
         if reply.get("is_error") or not isinstance(data, dict):
             return None, f"no structured reply ({reply.get('subtype')})"
         return data, ""
+
+
+class OutOfQuota(RuntimeError):
+    """The account behind the key has no credit left. No later batch can succeed, so the review stops."""
+
+
+class ModelOrEndpointNotFound(RuntimeError):
+    """The API answered 404: a model this key cannot use, a mistyped --model, or a wrong base URL."""
+
+
+_UNREADABLE = "the API sent a reply that could not be read"
+
+
+def _plain(value) -> str:
+    """A code the API sent back, kept only if it is a short plain identifier: nothing else reaches a report."""
+    return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.\-]{1,60}", value) else ""
+
+
+class OpenAIBackend:
+    """One Responses API call per batch, through the official OpenAI SDK.
+
+    There is no default model. Which models a key can use differs by account, and a guessed default would
+    spend someone's money on a model nobody chose.
+    """
+
+    name, reviewer = "openai-sdk", "OpenAI"
+
+    def __init__(self, model: str, effort: str = "medium", max_output_tokens: int = 32000, client=None):
+        import openai  # imported here so the rest of the package works without the SDK installed
+
+        self._openai = openai
+        self.client = client  # built at the first call: without credentials this SDK raises on construction,
+        # and a failure there has to cost the review, not the scan (review() catches it and carries on)
+        self.model, self.effort, self.max_output_tokens = model, effort, max_output_tokens
+        self.input_tokens = self.output_tokens = 0
+        self.served: set[str] = set()  # the model snapshots that actually answered
+
+    def ask(self, payload: str) -> tuple[dict | None, str]:
+        """Returns (parsed reply, "") or (None, the reason there is no reply)."""
+        openai = self._openai
+        if self.client is None:
+            self.client = openai.OpenAI()  # credentials come from the environment (OPENAI_API_KEY)
+        try:
+            response = self.client.responses.create(
+                model=self.model,
+                instructions=SYSTEM,
+                input=payload,
+                max_output_tokens=self.max_output_tokens,  # reasoning is counted against this, not only the reply
+                reasoning={"effort": self.effort},
+                text={"format": {"type": "json_schema", "name": "tool_review", "schema": SCHEMA, "strict": True}},
+                store=False,  # the input may be a private tool list: do not save the reply for later retrieval
+            )  # no `tools`: the reviewer is given none
+        except openai.RateLimitError as error:
+            if "insufficient_quota" in (getattr(error, "code", None), getattr(error, "type", None)):
+                raise OutOfQuota("the OpenAI account has no credit left") from error
+            return None, "rate limited after the SDK's retries"
+        except openai.BadRequestError as error:
+            # The API's own code and parameter name say what to change (a model that takes no effort setting,
+            # a batch that is too long). Only short plain identifiers are passed on, never the message.
+            said = [_plain(getattr(error, "code", None)), _plain(getattr(error, "param", None))]
+            said = ", ".join(word for word in said if word)
+            return None, f"the API rejected this batch (400{': ' + said if said else ''})"
+        except (openai.AuthenticationError, openai.PermissionDeniedError):
+            raise  # no later batch can succeed either; review() stops calling and marks the rest unreviewed
+        except openai.NotFoundError as error:  # the same for every batch, so it stops the review too
+            raise ModelOrEndpointNotFound(f"the API has no model {self.model!r} for this key") from error
+        except openai.APIStatusError as error:
+            return None, f"API error {error.status_code}"
+        except openai.APITimeoutError:
+            return None, "no reply before the SDK's timeout"
+        except openai.APIConnectionError:
+            return None, "could not reach the API"
+        except ValueError:  # a 200 whose body claims to be JSON and is not
+            return None, _UNREADABLE
+        try:
+            return self._read(response)
+        except Exception:  # a 200 that is not a response (a sign-in page, a list, a field of the wrong kind)
+            return None, _UNREADABLE  # costs this batch; the next one is still sent
+
+    def _read(self, response) -> tuple[dict | None, str]:
+        usage = response.usage
+        used = (int(usage.input_tokens or 0), int(usage.output_tokens or 0)) if usage is not None else (0, 0)
+        self.input_tokens, self.output_tokens = self.input_tokens + used[0], self.output_tokens + used[1]
+        if isinstance(response.model, str) and response.model:
+            self.served.add(response.model)
+        if response.status != "completed":  # incomplete (cut off, content filter), failed, ...
+            detail = _plain(getattr(response.incomplete_details, "reason", None)) or _plain(
+                getattr(response.error, "code", None)
+            )
+            return None, f"stopped: {_plain(response.status) or 'unknown'}" + (f" ({detail})" if detail else "")
+        messages = [item for item in response.output if item.type == "message"]
+        if any(part.type == "refusal" for item in messages for part in item.content):
+            return None, "stopped: refusal"  # a refusal is no answer, whatever text sits beside it
+        # A model may narrate before it answers ("commentary"). The answer is the last message that is not that.
+        answers = [item for item in messages if getattr(item, "phase", None) != "commentary"]
+        parts = answers[-1].content if answers else []
+        return _parse("".join(part.text or "" for part in parts if part.type == "output_text"))
 
 
 # ---------------------------------------------------------------- the review
@@ -193,6 +300,7 @@ class Review:
     model: str = ""  # the model asked for
     served: list[str] = field(default_factory=list)  # the models that answered, when the backend reports them
     calls: int = 0
+    reviewer: str = "model"  # whose reading this is ("Claude", "OpenAI"), when the backend says
 
 
 def _revealed(value):
@@ -231,7 +339,8 @@ def render(batch: list[tuple[str, Tool]]) -> str:
 
 def review(tools: list[Tool], backend, batch_size: int = 20, alone: set[int] | None = None) -> Review:
     """Ask the backend about every tool. `alone` holds the indexes of tools to send one per call."""
-    result = Review(backend=backend.name, model=getattr(backend, "model", ""))
+    result = Review(backend=backend.name, model=getattr(backend, "model", ""),
+                    reviewer=getattr(backend, "reviewer", "model"))  # fmt: skip
     alone = alone or set()
     numbered = [(f"t{index:04d}", tool) for index, tool in enumerate(tools)]
     singles = [[pair] for index, pair in enumerate(numbered) if index in alone]
@@ -250,7 +359,7 @@ def review(tools: list[Tool], backend, batch_size: int = 20, alone: set[int] | N
             try:
                 data, reason = backend.ask(payload)
                 result.calls += 1
-            except Exception as error:  # no credentials, no `claude` command, ...: keep the rest of the scan
+            except Exception as error:  # no credentials, no `claude` command, no credit: keep the rest of the scan
                 stopped = reason = f"the review backend failed: {type(error).__name__}"
         entries = data.get("tools") if isinstance(data, dict) else None
         by_id: dict[str, list] = {}

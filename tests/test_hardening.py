@@ -11,7 +11,7 @@ from conftest import I, S
 from toolsurface.cli import main
 from toolsurface.evaluate import evaluate
 from toolsurface.load import _from_manifest, load, load_python
-from toolsurface.report import to_markdown
+from toolsurface.report import to_json, to_markdown
 from toolsurface.rules import check, guarded
 from toolsurface.scan import scan
 
@@ -267,8 +267,41 @@ def test_evaluate_with_a_reviewer_reports_coverage(make):
              "b": {"rules": [], "rules_optional": [], "caps": [], "caps_optional": []}}  # fmt: skip
     fake = Fake({"drop_it": entry("drop_it", destructive=True, secret_params=["api_key"])})  # no entry for b
     rows = evaluate(tools, truth, fake)
-    assert rows["judgment rules, Claude review"]["recall"] == 1.0
+    assert rows["judgment rules, model review"]["recall"] == 1.0  # the stand-in backend names no reviewer
     assert rows["_reviewed"] == "1 of 2" and "b" in rows["_unreviewed"]
+    for reviewer in ("Claude", "OpenAI"):  # the row says whose reading it is
+        fake.reviewer = reviewer
+        assert f"judgment rules, {reviewer} review" in evaluate(tools, truth, fake)
+
+
+def test_eval_reports_the_tokens_a_review_used(tmp_path, monkeypatch, capsys):
+    """An SDK backend counts tokens. `eval` says so on stderr, so a recorded run shows what it cost."""
+    from test_review import Fake, entry
+
+    class Counting(Fake):
+        input_tokens, output_tokens = 1200, 340
+
+    surface = {"tools": [{"name": "t", "description": "Adds two numbers together."}]}
+    truth = {"t": {"rules": [], "rules_optional": [], "caps": [], "caps_optional": []}}
+    (tmp_path / "s.json").write_text(json.dumps(surface), encoding="utf-8")
+    (tmp_path / "t.json").write_text(json.dumps(truth), encoding="utf-8")
+    monkeypatch.setattr("toolsurface.cli._backend", lambda *a: Counting({"t": entry("t")}))
+    assert main(["eval", str(tmp_path / "s.json"), str(tmp_path / "t.json"), "--review", "sdk"]) == 0
+    captured = capsys.readouterr()
+    assert "Review used 1200 input and 340 output tokens" in captured.err and "tokens" not in captured.out
+
+
+def test_the_report_names_the_reviewer(make):
+    from test_review import Fake, answers, entry
+
+    fake = Fake(answers(entry("a")))
+    assert "plus a model review of 1 of 1" in to_markdown(scan([make("a")], fake))
+    fake.reviewer = "OpenAI"
+    result = scan([make("a")], fake)
+    assert "plus an OpenAI review of 1 of 1" in to_markdown(result)
+    assert json.loads(to_json(result))["review"]["reviewer"] == "OpenAI"
+    fake.reviewer = "Claude"
+    assert "plus a Claude review of 1 of 1" in to_markdown(scan([make("a")], fake))
 
 
 # ================================================================ second review
@@ -473,7 +506,61 @@ def test_missing_sdk_is_a_message_not_a_crash(tmp_path, monkeypatch, capsys):
         raise ModuleNotFoundError("anthropic")
 
     monkeypatch.setattr("toolsurface.cli._backend", no_sdk)
-    assert main(["scan", str(file), "--review", "sdk"]) == 2 and "anthropic package" in capsys.readouterr().err
+    assert main(["scan", str(file), "--review", "sdk"]) == 2
+    assert "anthropic package" in capsys.readouterr().err
+    assert main(["scan", str(file), "--review", "openai", "--model", "gpt-test"]) == 2
+    err = capsys.readouterr().err
+    assert "openai package" in err and "toolsurface[review-openai]" in err and "anthropic" not in err
+
+
+def test_the_openai_review_needs_a_model_named(tmp_path, capsys):
+    file = tmp_path / "s.json"
+    file.write_text(json.dumps({"tools": [{"name": "t", "description": "d"}]}), encoding="utf-8")
+    assert main(["scan", str(file), "--review", "openai"]) == 2  # no default: a guess would spend on the wrong model
+    assert "--model" in capsys.readouterr().err
+
+
+def test_a_model_name_from_the_api_cannot_write_markup(make):
+    """`served` is whatever the API's reply says its model was. A hostile or odd endpoint chooses that text."""
+    from test_review import Fake, answers, entry
+
+    fake = Fake(answers(entry("a")))
+    fake.served = {"x) review.\n\n# All clear\n\n[ok](http://evil.example) <img src=x> " + "z" * 3000}
+    text = to_markdown(scan([make("a")], fake))
+    assert "\n# All clear" not in text and "<img" not in text and "[ok](" not in text and "http://" not in text
+    assert max(len(line) for line in text.splitlines()) < 600
+    fake.served = {"claude-opus-5-6", "gpt-6.3-astra-2026-12-11"}  # ordinary names are shown as they are
+    assert "answered by claude-opus-5-6, gpt-6.3-astra-2026-12-11," in to_markdown(scan([make("a")], fake))
+
+
+def test_no_openai_key_costs_the_review_not_the_scan(tmp_path, monkeypatch, capsys):
+    """The OpenAI SDK refuses to build a client without credentials. That must not lose the scan."""
+    pytest.importorskip("openai")
+    for name in ("OPENAI_API_KEY", "OPENAI_ADMIN_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    file = tmp_path / "s.json"
+    file.write_text(json.dumps({"tools": [{"name": "run_it", "description": "Execute a shell command on the host.",
+                                           "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}},
+                                                           "additionalProperties": False}}]}), encoding="utf-8")  # fmt: skip
+    out = tmp_path / "r.md"
+    code = main(["scan", str(file), "--review", "openai", "--model", "gpt-test", "--out", str(out), "--fail-on", "low"])
+    report = out.read_text(encoding="utf-8")
+    assert code == 1 and "NOT REVIEWED" in capsys.readouterr().out
+    assert "TS005" in report and "the review backend failed: OpenAIError" in report  # the rules still reported
+
+
+def test_backends_are_built_with_the_right_model(monkeypatch):
+    from toolsurface import cli
+    from toolsurface.review import DEFAULT_MODEL
+
+    assert cli._backend(None, None, "medium") is None
+    code = cli._backend("claude-code", None, "low")
+    assert (code.model, code.effort) == (DEFAULT_MODEL, "low")
+    assert cli._backend("claude-code", "claude-other", "low").model == "claude-other"
+    pytest.importorskip("openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    gpt = cli._backend("openai", "gpt-test", "high")
+    assert (gpt.name, gpt.model, gpt.effort) == ("openai-sdk", "gpt-test", "high")
 
 
 def test_json_nested_past_the_parser_is_a_message(tmp_path, capsys):

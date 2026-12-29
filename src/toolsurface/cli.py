@@ -1,8 +1,9 @@
 """Command line.
 
-    toolsurface scan <manifest.json | server.py | folder> [--review sdk|claude-code] [--format md|json]
-                                                           [--out FILE] [--fail-on high|medium|low]
-    toolsurface eval <surface.json> <truth.json> [--review sdk|claude-code] [--details]
+    toolsurface scan <manifest.json | server.py | folder> [--review sdk|claude-code|openai] [--model ID]
+                                                           [--format md|json] [--out FILE]
+                                                           [--fail-on high|medium|low]
+    toolsurface eval <surface.json> <truth.json> [--review sdk|claude-code|openai] [--model ID] [--details]
 """
 
 from __future__ import annotations
@@ -16,15 +17,21 @@ from .evaluate import evaluate, table
 from .load import load
 from .model import SEVERITIES
 from .report import to_json, to_markdown
-from .review import DEFAULT_MODEL, AnthropicBackend, ClaudeCodeBackend
+from .review import DEFAULT_MODEL, AnthropicBackend, ClaudeCodeBackend, OpenAIBackend
 from .scan import scan
 
+_PACKAGES = {"sdk": ("anthropic", "review"), "openai": ("openai", "review-openai")}  # --review -> (package, extra)
 
-def _backend(choice: str | None, model: str, effort: str):
+
+def _backend(choice: str | None, model: str | None, effort: str):
     if choice == "sdk":
-        return AnthropicBackend(model=model, effort=effort)
+        return AnthropicBackend(model=model or DEFAULT_MODEL, effort=effort)
     if choice == "claude-code":
-        return ClaudeCodeBackend(model=model, effort=effort)
+        return ClaudeCodeBackend(model=model or DEFAULT_MODEL, effort=effort)
+    if choice == "openai":
+        if not model:
+            raise ValueError("--review openai needs --model: name an OpenAI model your key can use (no default)")
+        return OpenAIBackend(model=model, effort=effort)
     return None
 
 
@@ -33,8 +40,10 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
 
     def review_options(sub: argparse.ArgumentParser) -> None:
-        sub.add_argument("--review", choices=["sdk", "claude-code"], help="add a Claude review (off by default)")
-        sub.add_argument("--model", default=DEFAULT_MODEL)
+        sub.add_argument("--review", choices=["sdk", "claude-code", "openai"],
+                         help="add a model's review (off by default): Claude through the API (sdk) or through "
+                              "Claude Code, or an OpenAI model through the API")  # fmt: skip
+        sub.add_argument("--model", help=f"default {DEFAULT_MODEL} for the Claude reviews; required with openai")
         sub.add_argument("--effort", default="medium", choices=["low", "medium", "high", "xhigh", "max"])
 
     scan_cmd = commands.add_parser("scan", help="audit a manifest, a Python file or a folder of them")
@@ -54,7 +63,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return _run(args, _backend(args.review, args.model, args.effort))
     except ImportError:
-        print("toolsurface: --review sdk needs the anthropic package: pip install 'toolsurface[review]'", file=sys.stderr)
+        package, extra = _PACKAGES.get(args.review, _PACKAGES["sdk"])
+        print(f"toolsurface: --review {args.review} needs the {package} package: pip install 'toolsurface[{extra}]'",
+              file=sys.stderr)  # fmt: skip
     except (RecursionError, MemoryError):
         print("toolsurface: the input is nested too deeply to read", file=sys.stderr)
     except (OSError, ValueError) as error:  # a missing path, a manifest that is not one, mismatched truth
@@ -74,6 +85,8 @@ def _run(args, backend) -> int:
                   "as misses, but their false alarms cannot be counted, so precision is overstated.")
         if rows.get("_cost_usd"):
             print(f"\nReview cost reported by the claude command: ${rows['_cost_usd']:.2f}")
+        if any(rows.get("_tokens", ())):
+            print("Review used {} input and {} output tokens".format(*rows["_tokens"]), file=sys.stderr)
         if args.details:
             for name, row in rows.items():
                 if not name.startswith("_"):
