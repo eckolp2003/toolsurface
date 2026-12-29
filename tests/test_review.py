@@ -758,8 +758,13 @@ def test_the_tree_is_ended_by_the_systems_own_taskkill(monkeypatch):
     assert ran[1] == "kill"
 
 
-@pytest.mark.parametrize("fault", [OSError("no such program"), subprocess.TimeoutExpired("taskkill", 30),
-                                   KeyboardInterrupt()])  # fmt: skip
+@pytest.mark.parametrize("fault", [
+    OSError("no such program"),
+    # Only taskkill can time out. Elsewhere the tree is ended by os.killpg, which cannot raise this.
+    pytest.param(subprocess.TimeoutExpired("taskkill", 30),
+                 marks=pytest.mark.skipif(os.name != "nt", reason="only taskkill can time out")),
+    KeyboardInterrupt(),
+])  # fmt: skip
 def test_the_launcher_is_ended_whatever_happens_to_the_tree_kill(monkeypatch, fault):
     """Found by a second fresh reader: a second Ctrl+C during the tree kill skipped the launcher's own kill."""
     killed = []
