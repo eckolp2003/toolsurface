@@ -1,9 +1,9 @@
 """Command line.
 
-    toolsurface scan <manifest.json | server.py | folder> [--review sdk|claude-code|openai] [--model ID]
+    toolsurface scan <manifest.json | server.py | folder> [--review sdk|claude-code|openai|codex] [--model ID]
                                                            [--format md|json] [--out FILE]
                                                            [--fail-on high|medium|low]
-    toolsurface eval <surface.json> <truth.json> [--review sdk|claude-code|openai] [--model ID] [--details]
+    toolsurface eval <surface.json> <truth.json> [--review sdk|claude-code|openai|codex] [--model ID] [--details]
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from .evaluate import evaluate, table
 from .load import load
 from .model import SEVERITIES
 from .report import to_json, to_markdown
-from .review import DEFAULT_MODEL, AnthropicBackend, ClaudeCodeBackend, OpenAIBackend
+from .review import DEFAULT_MODEL, AnthropicBackend, ClaudeCodeBackend, CodexBackend, OpenAIBackend
 from .scan import scan
 
 _PACKAGES = {"sdk": ("anthropic", "review"), "openai": ("openai", "review-openai")}  # --review -> (package, extra)
@@ -32,6 +32,10 @@ def _backend(choice: str | None, model: str | None, effort: str):
         if not model:
             raise ValueError("--review openai needs --model: name an OpenAI model your key can use (no default)")
         return OpenAIBackend(model=model, effort=effort)
+    if choice == "codex":
+        if not model:
+            raise ValueError("--review codex needs --model: name a model your codex sign-in can use (no default)")
+        return CodexBackend(model=model, effort=effort)
     return None
 
 
@@ -40,10 +44,12 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
 
     def review_options(sub: argparse.ArgumentParser) -> None:
-        sub.add_argument("--review", choices=["sdk", "claude-code", "openai"],
+        sub.add_argument("--review", choices=["sdk", "claude-code", "openai", "codex"],
                          help="add a model's review (off by default): Claude through the API (sdk) or through "
-                              "Claude Code, or an OpenAI model through the API")  # fmt: skip
-        sub.add_argument("--model", help=f"default {DEFAULT_MODEL} for the Claude reviews; required with openai")
+                              "Claude Code, or an OpenAI model through the API (openai) or through the "
+                              "Codex command (codex)")  # fmt: skip
+        sub.add_argument("--model",
+                         help=f"default {DEFAULT_MODEL} for the Claude reviews; required with openai and codex")
         sub.add_argument("--effort", default="medium", choices=["low", "medium", "high", "xhigh", "max"])
 
     scan_cmd = commands.add_parser("scan", help="audit a manifest, a Python file or a folder of them")

@@ -9,10 +9,11 @@ What this cannot do: tell that the reviewer was talked into a wrong answer. Tool
 definition can try to sway the reading of its neighbours. Tools the deterministic rules already flag for
 hidden or steering text are therefore reviewed alone, which limits that to text the rules did not catch.
 
-Three backends make the same request, with the same prompt and the same schema:
+Four backends make the same request, with the same prompt and the same schema:
   AnthropicBackend   the official Anthropic SDK (needs API credentials)
   ClaudeCodeBackend  the `claude` command in print mode (for people on a Claude subscription with no API key)
   OpenAIBackend      the official OpenAI SDK (needs API credentials and a model named by the caller)
+  CodexBackend       the `codex` command in exec mode (for people on a ChatGPT subscription with no API key)
 
 The prompt was written for the Claude backends and is sent to OpenAI unchanged, so that two vendors' models
 can be scored on one reading task. A reply from any backend goes through the same checks.
@@ -21,7 +22,9 @@ can be scored on one reading task. A reply from any backend goes through the sam
 from __future__ import annotations
 
 import json
+import os
 import re
+import signal
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
@@ -166,8 +169,14 @@ class ClaudeCodeBackend:
         self.cost_usd = 0.0  # as reported by the command; on a subscription this is a notional figure
 
     def ask(self, payload: str) -> tuple[dict | None, str]:
+        # By full path, never the bare name: Windows would look for "claude" in the current folder first,
+        # and that folder may be the repository being audited. Only a program is accepted there, not a
+        # .cmd file, because the prompt is on the command line and cmd.exe would read it as syntax.
+        claude = _on_path("claude", (".exe", ".com"))
+        if claude is None:
+            raise FileNotFoundError("the claude command is not on PATH")
         command = [
-            "claude", "-p", "--model", self.model, "--effort", self.effort,
+            claude, "-p", "--model", self.model, "--effort", self.effort,
             "--output-format", "json", "--json-schema", json.dumps(SCHEMA),
             "--system-prompt", SYSTEM, "--tools", "", "--strict-mcp-config", "--no-session-persistence",
             "--setting-sources", "project",  # the folder is empty, so no settings file or hook is loaded
@@ -190,6 +199,299 @@ class ClaudeCodeBackend:
         if reply.get("is_error") or not isinstance(data, dict):
             return None, f"no structured reply ({reply.get('subtype')})"
         return data, ""
+
+
+def _on_path(name: str, endings: tuple[str, ...] | None = None) -> str | None:
+    """The full path of a command in a folder listed on PATH, or None.
+
+    Windows looks for a command in the current folder before PATH, and `shutil.which` copies that. The
+    current folder may be the very repository being audited, so a file there must never be what runs.
+    `endings` limits the file endings tried on Windows (the default is PATHEXT).
+    """
+    posix = os.name != "nt"
+    if posix:
+        endings = ("",)
+    elif endings is None:
+        endings = tuple(e for e in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if e)
+    for folder in _path_entries(os.environ.get("PATH", ""), posix):
+        if not os.path.isabs(folder) or not (posix or os.path.splitdrive(folder)[0]):
+            # "", "." or a relative entry means somewhere under the current folder, and on Windows a path
+            # with no drive ("\tools") means the current drive, which the audited repository may be on
+            continue
+        for ending in endings:
+            candidate = os.path.join(folder, name + ending)
+            if os.path.isfile(candidate) and (not posix or os.access(candidate, os.X_OK)):
+                return candidate
+    return None
+
+
+def _path_entries(path: str, posix: bool) -> list[str]:
+    """The folders a PATH value lists, read the way the system reads it.
+
+    On Windows an entry may be in quotes, and a quoted entry may hold a ";". Split without regard to the
+    quotes, `"C:\\tools\\a;b"` would give `C:\\tools\\a`, a folder PATH never named.
+    """
+    if posix:
+        return path.split(os.pathsep)
+    entries, current, quoted = [], "", False
+    for char in path:
+        if char == '"':
+            quoted = not quoted
+        elif char == os.pathsep and not quoted:
+            entries.append(current)
+            current = ""
+        else:
+            current += char
+    if not quoted:  # a quote left open: where that entry ends is anyone's guess, so it is not used
+        entries.append(current)
+    return entries
+
+
+def _end_tree(process: subprocess.Popen) -> None:
+    """End a process and everything it started, as far as the system allows."""
+    try:
+        if os.name == "nt":
+            # By full path: a bare "taskkill" would be looked for in the current folder before the system's.
+            taskkill = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", "taskkill.exe")
+            try:
+                subprocess.run([taskkill, "/PID", str(process.pid), "/T", "/F"], capture_output=True, timeout=30)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        else:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except OSError:  # already gone
+                pass
+    finally:  # also when a second Ctrl+C lands during the lines above
+        try:
+            process.kill()  # if the tree could not be ended, at least the launcher is
+        except OSError:
+            pass
+
+
+def _command_line(command: list[str]) -> list[str] | str:
+    """What to hand to Popen so that the program named is the program run.
+
+    On Windows a .cmd file is run by cmd.exe, and Python puts quotes round the program only when its path
+    has a space in it. Unquoted, cmd.exe cuts the path at a "," a "=" a "(" or a no-break space and runs
+    whatever file the first piece names. So the program is always quoted here.
+    """
+    if os.name != "nt":
+        return command
+    if '"' in command[0]:
+        raise OSError("a program path with a quote in it cannot be run safely")
+    rest = subprocess.list2cmdline(command[1:])  # never trimmed: an argument may end in a space of some kind
+    return f'"{command[0]}" {rest}' if rest else f'"{command[0]}"'
+
+
+def _run_tree(command: list[str], payload: str, cwd: str, timeout: int,
+              env: dict[str, str] | None = None) -> subprocess.CompletedProcess:  # fmt: skip
+    """Run a command with `payload` as its standard input. Whatever stops the wait, the process tree is ended.
+
+    The `codex` command is a launcher that starts the real program as a child (a .cmd file on Windows, a
+    Node script elsewhere). Ending only the launcher would leave the child running and holding the pipes,
+    and the wait for its output would then outlast the timeout.
+    """
+    # Bytes, not text: in text mode Python on Windows would rewrite every line ending in the payload, and
+    # the reviewer has to be sent the same characters on every system. Encoded before anything is started,
+    # so text that cannot be encoded leaves no process behind.
+    data = payload.encode("utf-8")
+    line = _command_line(command)
+    with tempfile.TemporaryFile() as stdin:
+        # Handed over as a file, not written down a pipe: a program that never read its input would block
+        # that write on Windows, and the timeout below would never be reached.
+        stdin.write(data)
+        stdin.seek(0)
+        process = subprocess.Popen(line, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   cwd=cwd, env=env, start_new_session=os.name != "nt")  # fmt: skip
+        try:
+            out, err = process.communicate(timeout=timeout)
+        except BaseException:  # a timeout, Ctrl+C, anything else: nothing this started is left running
+            _end_tree(process)
+            try:
+                process.communicate(timeout=10)
+            except (subprocess.TimeoutExpired, OSError, ValueError):
+                pass
+            raise
+    return subprocess.CompletedProcess(command, process.returncode, out.decode("utf-8", "replace"),
+                                       err.decode("utf-8", "replace"))  # fmt: skip
+
+
+# Every tool feature that `codex exec` 0.169.1 lets a caller switch off. A name the installed command does
+# not know makes it exit before any request is sent, so this list is only as long as it has to be.
+_CODEX_OFF = (
+    "shell_tool", "unified_exec", "code_mode_host", "apps", "plugins", "browser_use", "computer_use",
+    "image_generation", "view_image", "hooks", "memories", "sleep_tool", "skill_search", "multi_agent",
+    "tool_suggest", "goals",
+)  # fmt: skip
+# The event kinds `codex exec --json` 0.169.1 prints. Any other line makes the reply unusable.
+_CODEX_EVENTS = frozenset({"thread.started", "turn.started", "turn.completed", "turn.failed", "error",
+                           "item.started", "item.updated", "item.completed"})  # fmt: skip
+
+
+def _no_repeats(pairs: list[tuple[str, object]]) -> dict:
+    """A JSON object as a dict, refusing a key given twice: the later one would silently replace the earlier."""
+    made: dict = {}
+    for key, value in pairs:
+        if key in made:
+            raise ValueError("a key appears twice")
+        made[key] = value
+    return made
+
+
+def _codex_log_is_set_elsewhere() -> bool:
+    """Whether the `.env` file in the Codex home folder sets RUST_LOG.
+
+    Codex loads that file itself and lets it replace the RUST_LOG this backend passes. Set to "off" there,
+    it removes the one line that reports a refused tool call. The file is only searched for that name.
+    """
+    home = os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
+    try:
+        with open(os.path.join(home, ".env"), "rb") as handle:
+            data = handle.read(1_000_001)
+    except OSError:
+        return False
+    # In any letter case: Windows ignores case in the names of environment variables, so `rust_log=off`
+    # replaces the setting too. A file too long to search is counted as setting it.
+    return len(data) > 1_000_000 or b"RUST_LOG" in data.upper()
+
+
+class CodexBackend:
+    """The same request through `codex exec`, on whatever sign-in the `codex` command has.
+
+    Codex is an agent, and its command has no switch that means "no tools". So this seat is built in layers
+    and is weaker than the other three. Every tool feature the command can switch off is switched off.
+    Codex's own instructions are replaced by SYSTEM. The user's configuration, and with it any MCP server,
+    is not loaded. The run is in an empty folder under the read-only sandbox. And a reply is thrown away if
+    the run shows the reviewer doing anything but answering. See the README for what that does not cover.
+
+    There is no default model, for the same reason the OpenAI SDK backend has none.
+    """
+
+    name, reviewer = "codex-cli", "OpenAI"
+
+    def __init__(self, model: str, effort: str = "medium", timeout: int = 900):
+        # On Windows the command is a .cmd file, so its arguments pass through cmd.exe. Only fixed text and
+        # a plain model id are ever put on the command line; the prompt and the tool text go in by stdin
+        # and by file.
+        if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._\-]{0,79}", model):
+            raise ValueError("--review codex needs --model as a plain model id (letters, digits, '.', '_', '-')")
+        if not re.fullmatch(r"[a-z]{1,12}", effort):
+            raise ValueError("--effort must be a plain word")
+        self.model, self.effort, self.timeout = model, effort, timeout
+        self.input_tokens = self.output_tokens = 0
+
+    def ask(self, payload: str) -> tuple[dict | None, str]:
+        """Returns (parsed reply, "") or (None, the reason there is no reply)."""
+        codex = _on_path("codex")
+        if codex is None:
+            raise FileNotFoundError("the codex command is not on PATH")  # no later batch can succeed either
+        if os.name == "nt" and re.search(r'[&|<>^%!"]', codex):
+            # A .cmd file is run by cmd.exe, which would read these characters in its path as syntax
+            # even inside the quotes that _command_line puts round it.
+            raise OSError("the codex command is in a folder whose name cmd.exe would misread")
+        if _codex_log_is_set_elsewhere():
+            return None, "the .env file in the Codex home sets RUST_LOG, which can hide a refused tool call"
+        command = [
+            codex, "exec", "--model", self.model, "-c", f"model_reasoning_effort={self.effort}",
+            "-c", "model_instructions_file=../system.txt",  # SYSTEM in place of Codex's own instructions
+            "-c", "project_doc_max_bytes=0", "-c", "web_search=disabled", "-c", "skills.bundled.enabled=false",
+            "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral",
+            "--ignore-user-config",  # no user settings, so no MCP server the user has set up
+            "--ignore-rules", "--output-schema", "../schema.json", "--json", "--color", "never",
+        ]  # fmt: skip
+        for feature in _CODEX_OFF:
+            command += ["--disable", feature]
+        command.append("-")  # the prompt is read from stdin
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as side:
+            work = os.path.join(side, "work")  # the folder Codex runs in: empty, so no project file is picked up
+            os.mkdir(work)
+            with open(os.path.join(side, "system.txt"), "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(SYSTEM)
+            with open(os.path.join(side, "schema.json"), "w", encoding="utf-8", newline="\n") as handle:
+                json.dump(SCHEMA, handle)
+            # A tool call the command refuses is reported only as an error line on stderr. A RUST_LOG
+            # the user has set (to "off", say) must not be able to silence that line.
+            env = dict(os.environ, RUST_LOG="error")
+            try:
+                done = _run_tree(command, payload, work, self.timeout, env)
+            except subprocess.TimeoutExpired:
+                return None, f"no reply in {self.timeout} s"
+        return self._read(done)
+
+    def _read(self, done: subprocess.CompletedProcess) -> tuple[dict | None, str]:
+        """The reply from the event stream (`--json`: one JSON object a line), or the reason there is none.
+
+        The stream is read strictly. One turn, opened once and completed once, with nothing after it; before
+        it, only the command's own start-up notices; inside it, only the reviewer thinking and answering.
+        A line that cannot be read is not skipped: it could be the one that says what the reviewer did.
+        """
+        answer, stage, failed, other, unfinished, unread = None, "before", False, "", set(), False
+        # split("\n"), not splitlines(): that also splits on characters JSON leaves raw inside a string
+        # (U+2028 for one), which would break a line in two and hide the event on it.
+        for line in (done.stdout or "").split("\n"):
+            if not line.strip():
+                continue
+            try:
+                event = json.loads(line, object_pairs_hook=_no_repeats)
+            except (ValueError, RecursionError):
+                event = None
+            kind = event.get("type") if isinstance(event, dict) else None
+            if not isinstance(kind, str) or kind not in _CODEX_EVENTS:
+                unread = True
+                break
+            if kind in ("turn.failed", "error"):
+                failed = True
+            elif kind == "thread.started":
+                if stage != "before":  # it opens the run, and nothing else
+                    unread = True
+                    break
+            elif kind == "turn.started":
+                if stage != "before":  # a second turn: this backend asks for one
+                    unread = True
+                    break
+                stage = "open"
+            elif kind == "turn.completed":
+                if stage != "open":
+                    unread = True
+                    break
+                stage = "closed"
+                usage = event.get("usage") if isinstance(event.get("usage"), dict) else {}
+                for name in ("input_tokens", "output_tokens"):
+                    count = usage.get(name)
+                    if isinstance(count, int) and not isinstance(count, bool) and 0 <= count <= 10**9:
+                        setattr(self, name, getattr(self, name) + count)
+            else:  # item.started, item.updated, item.completed
+                item = event.get("item")
+                what = item.get("type") if isinstance(item, dict) else None
+                ident = item.get("id") if isinstance(item, dict) and isinstance(item.get("id"), str) else None
+                if stage == "before" and what == "error":
+                    continue  # the command's own start-up notices
+                if stage != "open":
+                    other = other or _plain(what) or "unknown"  # something happened outside the turn
+                elif what == "agent_message":
+                    if ident is None:  # with no id, a message begun cannot be matched to the one that ends
+                        unread = True
+                        break
+                    if kind == "item.completed":
+                        answer = item.get("text")
+                        unfinished.discard(ident)
+                    else:
+                        unfinished.add(ident)
+                elif what != "reasoning":  # a command, a file change, a tool call, a search, an error, ...
+                    other = other or _plain(what) or "unknown"
+        if other:
+            return None, f"the reviewer did more than answer ({other}): its reply was thrown away"
+        if "codex_core::tools" in (done.stderr or ""):  # a tool call the command refused shows only here
+            return None, "the reviewer tried to use a tool: its reply was thrown away"
+        if unread and done.returncode == 0:
+            return None, "the codex command printed something this backend cannot read: its reply was thrown away"
+        if done.returncode != 0 or failed or stage != "closed" or unfinished or not isinstance(answer, str):
+            hint = ""
+            if "Unknown feature flag" in (done.stderr or ""):
+                hint = ": this version of codex does not know a switch this backend sets"
+            return None, f"the codex command exited {done.returncode} without a usable reply{hint}"
+        return _parse(answer)
 
 
 class OutOfQuota(RuntimeError):

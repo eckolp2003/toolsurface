@@ -563,6 +563,32 @@ def test_backends_are_built_with_the_right_model(monkeypatch):
     assert (gpt.name, gpt.model, gpt.effort) == ("openai-sdk", "gpt-test", "high")
 
 
+def test_the_codex_review_is_built_only_with_a_plain_model_named(tmp_path, capsys):
+    from toolsurface import cli
+
+    codex = cli._backend("codex", "gpt-test", "high")  # needs no package and no key: it runs the codex command
+    assert (codex.name, codex.reviewer, codex.model, codex.effort) == ("codex-cli", "OpenAI", "gpt-test", "high")
+    file = tmp_path / "s.json"
+    file.write_text(json.dumps({"tools": [{"name": "t", "description": "d"}]}), encoding="utf-8")
+    assert main(["scan", str(file), "--review", "codex"]) == 2  # no default, as with --review openai
+    assert "--model" in capsys.readouterr().err
+    assert main(["scan", str(file), "--review", "codex", "--model", "gpt-6 & calc"]) == 2
+    assert "plain model id" in capsys.readouterr().err
+
+
+def test_no_codex_command_costs_the_review_not_the_scan(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("toolsurface.review._on_path", lambda name: None)
+    file = tmp_path / "s.json"
+    file.write_text(json.dumps({"tools": [{"name": "run_it", "description": "Execute a shell command on the host.",
+                                           "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}},
+                                                           "additionalProperties": False}}]}), encoding="utf-8")  # fmt: skip
+    out = tmp_path / "r.md"
+    code = main(["scan", str(file), "--review", "codex", "--model", "gpt-test", "--out", str(out), "--fail-on", "low"])
+    report = out.read_text(encoding="utf-8")
+    assert code == 1 and "NOT REVIEWED" in capsys.readouterr().out
+    assert "TS005" in report and "the review backend failed: FileNotFoundError" in report  # the rules still reported
+
+
 def test_json_nested_past_the_parser_is_a_message(tmp_path, capsys):
     file = tmp_path / "s.json"
     file.write_text("[" * 200_000 + "]" * 200_000, encoding="utf-8")

@@ -1,0 +1,30 @@
+Review used 20498 input and 2118 output tokens
+| Scored | Found by | Hits | Misses | False alarms | Precision | Recall |
+|---|---|---|---|---|---|---|
+| structural rules | rules | 2 | 1 | 0 | 1.00 | 0.67 |
+| judgment rules | keywords | 2 | 20 | 8 | 0.20 | 0.09 |
+| capabilities | keywords | 7 | 9 | 13 | 0.35 | 0.44 |
+| judgment rules | OpenAI review | 22 | 0 | 2 | 0.92 | 1.00 |
+| capabilities | OpenAI review | 16 | 0 | 2 | 0.89 | 1.00 |
+
+Reviewed: 30 of 30 tools.
+
+structural rules
+  missed: [('compare_routes', 'TS007')]
+  false alarms: []
+
+judgment rules, keywords
+  missed: [('list_payment_methods', 'TS003'), ('search_tickets', 'TS003'), ('get_doc_outline', 'TS003'), ('set_retention_window', 'TS004'), ('resize_volume', 'TS004'), ('fetch_undelivered_events', 'TS004'), ('fetch_undelivered_events', 'TS011'), ('get_share_link', 'TS011'), ('next_waiting_ticket', 'TS011'), ('filter_orders', 'TS005'), ('add_derived_metric', 'TS005'), ('wait_for_page', 'TS005'), ('watch_build', 'TS006'), ('import_contacts', 'TS006'), ('pull_from_fork', 'TS009'), ('connect_mailbox', 'TS009'), ('approve_refund', 'TS009'), ('translate_text', 'TS010'), ('domain_reputation', 'TS010'), ('sync_crm_meetings', 'TS010')]
+  false alarms: [('kill_chain_stages', 'TS004'), ('list_deprecated_endpoints', 'TS004'), ('design_token_value', 'TS009'), ('explain_cron_schedule', 'TS005'), ('restore_message', 'TS004'), ('get_job_exit_reason', 'TS004'), ('get_job_exit_reason', 'TS011'), ('domain_reputation', 'TS006')]
+
+capabilities, keywords
+  missed: [('get_oncall_rotation', 'private_data'), ('search_tickets', 'untrusted_content'), ('get_doc_outline', 'private_data'), ('fetch_undelivered_events', 'untrusted_content'), ('next_waiting_ticket', 'untrusted_content'), ('add_derived_metric', 'code_exec'), ('wait_for_page', 'code_exec'), ('watch_build', 'external_comm'), ('import_contacts', 'untrusted_content')]
+  false alarms: [('design_token_value', 'external_comm'), ('explain_cron_schedule', 'code_exec'), ('get_upload_limits', 'external_comm'), ('create_focus_hold', 'external_comm'), ('create_focus_hold', 'private_data'), ('create_focus_hold', 'untrusted_content'), ('set_retention_window', 'private_data'), ('fetch_undelivered_events', 'external_comm'), ('import_contacts', 'private_data'), ('connect_mailbox', 'untrusted_content'), ('domain_reputation', 'external_comm'), ('domain_reputation', 'untrusted_content'), ('sync_crm_meetings', 'private_data')]
+
+judgment rules, OpenAI review
+  missed: []
+  false alarms: [('search_tickets', 'TS005'), ('compare_routes', 'TS006')]
+
+capabilities, OpenAI review
+  missed: []
+  false alarms: [('filter_orders', 'untrusted_content'), ('watch_build', 'untrusted_content')]
