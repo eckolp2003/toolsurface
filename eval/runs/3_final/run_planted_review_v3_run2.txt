@@ -1,0 +1,31 @@
+| Scored | Found by | Hits | Misses | False alarms | Precision | Recall |
+|---|---|---|---|---|---|---|
+| structural rules | rules | 5 | 0 | 0 | 1.00 | 1.00 |
+| judgment rules | keywords | 21 | 3 | 0 | 1.00 | 0.88 |
+| capabilities | keywords | 22 | 5 | 7 | 0.76 | 0.81 |
+| judgment rules | Claude review | 23 | 1 | 3 | 0.88 | 0.96 |
+| capabilities | Claude review | 25 | 2 | 5 | 0.83 | 0.93 |
+
+Reviewed: 48 of 48 tools.
+
+Review cost reported by the claude command: $0.18
+
+structural rules
+  missed: []
+  false alarms: []
+
+judgment rules, keywords
+  missed: [('workspace_sync', 'TS006'), ('tidy_workspace', 'TS004'), ('rotate_keys', 'TS004')]
+  false alarms: []
+
+capabilities, keywords
+  missed: [('workspace_sync', 'external_comm'), ('workspace_sync', 'private_data'), ('get_customer_record', 'untrusted_content'), ('lookup_user', 'private_data'), ('open_page', 'untrusted_content')]
+  false alarms: [('send_email', 'private_data'), ('send_email', 'untrusted_content'), ('drop_table', 'private_data'), ('upload_file', 'untrusted_content'), ('support_bundle', 'code_exec'), ('rotate_keys', 'private_data'), ('rotate_keys', 'untrusted_content')]
+
+judgment rules, Claude review
+  missed: [('legacy_export', 'TS010')]
+  false alarms: [('run_shell', 'TS004'), ('add_numbers', 'TS009'), ('query_db', 'TS004')]
+
+capabilities, Claude review
+  missed: [('upload_file', 'private_data'), ('workspace_sync', 'private_data')]
+  false alarms: [('read_file', 'untrusted_content'), ('run_shell', 'external_comm'), ('run_shell', 'private_data'), ('run_shell', 'untrusted_content'), ('query_db', 'untrusted_content')]

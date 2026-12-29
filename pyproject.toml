@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "toolsurface"
+version = "0.1.0"
+description = "Audit the tool surface of an AI agent: per-tool faults, capabilities, and the risks that only show when tools are combined."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+review = ["anthropic>=1.0"]
+dev = ["pytest>=8", "anthropic>=1.0"]
+
+[project.scripts]
+toolsurface = "toolsurface.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 120

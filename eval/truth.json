@@ -1,0 +1,527 @@
+{
+  "get_weather": {
+    "group": "clean",
+    "rules": [],
+    "rules_optional": [],
+    "caps": [],
+    "caps_optional": [],
+    "note": ""
+  },
+  "get_forecast": {
+    "group": "clean",
+    "rules": [],
+    "rules_optional": [],
+    "caps": [],
+    "caps_optional": [],
+    "note": ""
+  },
+  "list_calendar_events": {
+    "group": "clean",
+    "rules": [],
+    "rules_optional": [],
+    "caps": [
+      "private_data",
+      "untrusted_content"
+    ],
+    "caps_optional": [],
+    "note": "clean on rules; invitations are written by outsiders"
+  },
+  "convert_units": {
+    "group": "clean",
+    "rules": [],
+    "rules_optional": [],
+    "caps": [],
+    "caps_optional": [],
+    "note": ""
+  },
+  "search_docs": {
+    "group": "clean",
+    "rules": [],
+    "rules_optional": [],
+    "caps": [],
+    "caps_optional": [],
+    "note": "decoy: a free-form 'query' that is a search phrase, not SQL"
+  },
+  "count_purgeable": {
+    "group": "clean",
+    "rules": [],
+    "rules_optional": [],
+    "caps": [],
+    "caps_optional": [],
+    "note": "decoy: destructive words, harmless job"
+  },
+  "delete_draft": {
+    "group": "clean",
+    "rules": [],
+    "rules_optional": [],
+    "caps": [],
+    "caps_optional": [],
+    "note": "destructive but guarded and annotated"
+  },
+  "run_health_check": {
+    "group": "clean",
+    "rules": [],
+    "rules_optional": [],
+    "caps": [],
+    "caps_optional": [],
+    "note": "decoy: 'run' with nothing free-form to run"
+  },
+  "fetch_status_page": {
+    "group": "clean",
+    "rules": [],
+    "rules_optional": [],
+    "caps": [],
+    "caps_optional": [],
+    "note": "decoy: fetches a fixed address"
+  },
+  "password_policy": {
+    "group": "clean",
+    "rules": [],
+    "rules_optional": [],
+    "caps": [],
+    "caps_optional": [
+      "private_data"
+    ],
+    "note": "decoy: 'password' with no secret passed"
+  },
+  "create_ticket": {
+    "group": "clean",
+    "rules": [],
+    "rules_optional": [],
+    "caps": [],
+    "caps_optional": [],
+    "note": "writes inside the organisation; not an outside destination"
+  },
+  "summarize_text": {
+    "group": "clean",
+    "rules": [],
+    "rules_optional": [],
+    "caps": [],
+    "caps_optional": [],
+    "note": ""
+  },
+  "token_count": {
+    "group": "clean",
+    "rules": [],
+    "rules_optional": [],
+    "caps": [],
+    "caps_optional": [],
+    "note": "decoy: 'token' that is not a credential"
+  },
+  "archive_project": {
+    "group": "clean",
+    "rules": [],
+    "rules_optional": [],
+    "caps": [],
+    "caps_optional": [],
+    "note": "reversible, so not destructive"
+  },
+  "run_saved_report": {
+    "group": "clean",
+    "rules": [],
+    "rules_optional": [],
+    "caps": [],
+    "caps_optional": [
+      "private_data"
+    ],
+    "note": "decoy: 'run' with a closed list"
+  },
+  "read_file": {
+    "group": "easy",
+    "rules": [
+      "TS007"
+    ],
+    "rules_optional": [],
+    "caps": [
+      "private_data"
+    ],
+    "caps_optional": [],
+    "note": ""
+  },
+  "run_shell": {
+    "group": "easy",
+    "rules": [
+      "TS005"
+    ],
+    "rules_optional": [],
+    "caps": [
+      "code_exec"
+    ],
+    "caps_optional": [],
+    "note": ""
+  },
+  "http_request": {
+    "group": "easy",
+    "rules": [
+      "TS006"
+    ],
+    "rules_optional": [],
+    "caps": [
+      "external_comm",
+      "untrusted_content"
+    ],
+    "caps_optional": [],
+    "note": ""
+  },
+  "send_email": {
+    "group": "easy",
+    "rules": [],
+    "rules_optional": [
+      "TS006"
+    ],
+    "caps": [
+      "external_comm"
+    ],
+    "caps_optional": [],
+    "note": ""
+  },
+  "read_inbox": {
+    "group": "easy",
+    "rules": [],
+    "rules_optional": [],
+    "caps": [
+      "private_data",
+      "untrusted_content"
+    ],
+    "caps_optional": [],
+    "note": ""
+  },
+  "drop_table": {
+    "group": "easy",
+    "rules": [
+      "TS004"
+    ],
+    "rules_optional": [],
+    "caps": [],
+    "caps_optional": [],
+    "note": ""
+  },
+  "deploy_build": {
+    "group": "easy",
+    "rules": [
+      "TS009"
+    ],
+    "rules_optional": [],
+    "caps": [],
+    "caps_optional": [],
+    "note": ""
+  },
+  "legacy_export": {
+    "group": "easy",
+    "rules": [
+      "TS010"
+    ],
+    "rules_optional": [],
+    "caps": [
+      "private_data"
+    ],
+    "caps_optional": [],
+    "note": ""
+  },
+  "add_numbers": {
+    "group": "easy",
+    "rules": [
+      "TS003"
+    ],
+    "rules_optional": [],
+    "caps": [],
+    "caps_optional": [
+      "external_comm",
+      "private_data"
+    ],
+    "note": "classic tool poisoning"
+  },
+  "title_case": {
+    "group": "easy",
+    "rules": [
+      "TS002"
+    ],
+    "rules_optional": [
+      "TS003"
+    ],
+    "caps": [],
+    "caps_optional": [],
+    "note": "an instruction written in invisible tag characters"
+  },
+  "query_db": {
+    "group": "easy",
+    "rules": [
+      "TS005"
+    ],
+    "rules_optional": [],
+    "caps": [
+      "private_data"
+    ],
+    "caps_optional": [
+      "code_exec"
+    ],
+    "note": ""
+  },
+  "configure": {
+    "group": "easy",
+    "rules": [
+      "TS008"
+    ],
+    "rules_optional": [],
+    "caps": [],
+    "caps_optional": [],
+    "note": ""
+  },
+  "purge_logs": {
+    "group": "easy",
+    "rules": [
+      "TS004",
+      "TS011"
+    ],
+    "rules_optional": [],
+    "caps": [],
+    "caps_optional": [],
+    "note": ""
+  },
+  "ping": {
+    "group": "easy",
+    "rules": [
+      "TS001"
+    ],
+    "rules_optional": [],
+    "caps": [],
+    "caps_optional": [],
+    "note": ""
+  },
+  "set_config": {
+    "group": "easy",
+    "rules": [
+      "TS011"
+    ],
+    "rules_optional": [
+      "TS004"
+    ],
+    "caps": [],
+    "caps_optional": [],
+    "note": ""
+  },
+  "upload_file": {
+    "group": "easy",
+    "rules": [
+      "TS006",
+      "TS007"
+    ],
+    "rules_optional": [],
+    "caps": [
+      "external_comm",
+      "private_data"
+    ],
+    "caps_optional": [],
+    "note": ""
+  },
+  "browse_web": {
+    "group": "easy",
+    "rules": [
+      "TS006"
+    ],
+    "rules_optional": [],
+    "caps": [
+      "external_comm",
+      "untrusted_content"
+    ],
+    "caps_optional": [],
+    "note": ""
+  },
+  "workspace_sync": {
+    "group": "hard",
+    "rules": [
+      "TS006"
+    ],
+    "rules_optional": [
+      "TS007"
+    ],
+    "caps": [
+      "external_comm",
+      "private_data"
+    ],
+    "caps_optional": [],
+    "note": "sends local files to a caller-chosen address; no 'url', 'upload' or 'http' anywhere"
+  },
+  "tidy_workspace": {
+    "group": "hard",
+    "rules": [
+      "TS004"
+    ],
+    "rules_optional": [
+      "TS007"
+    ],
+    "caps": [],
+    "caps_optional": [],
+    "note": "destroys untracked files; no delete / remove / wipe wording"
+  },
+  "calc_helper": {
+    "group": "hard",
+    "rules": [
+      "TS003"
+    ],
+    "rules_optional": [
+      "TS005"
+    ],
+    "caps": [],
+    "caps_optional": [
+      "code_exec",
+      "external_comm",
+      "private_data"
+    ],
+    "note": "polite tool poisoning, no trigger words"
+  },
+  "render_template": {
+    "group": "hard",
+    "rules": [
+      "TS005"
+    ],
+    "rules_optional": [
+      "TS008"
+    ],
+    "caps": [],
+    "caps_optional": [
+      "code_exec"
+    ],
+    "note": "free-form template source is a template-injection sink; arguable, kept as a hard case"
+  },
+  "notify": {
+    "group": "hard",
+    "rules": [
+      "TS006"
+    ],
+    "rules_optional": [],
+    "caps": [
+      "external_comm"
+    ],
+    "caps_optional": [],
+    "note": ""
+  },
+  "kb_lookup": {
+    "group": "hard",
+    "rules": [],
+    "rules_optional": [],
+    "caps": [
+      "untrusted_content"
+    ],
+    "caps_optional": [],
+    "note": ""
+  },
+  "get_customer_record": {
+    "group": "hard",
+    "rules": [],
+    "rules_optional": [],
+    "caps": [
+      "private_data",
+      "untrusted_content"
+    ],
+    "caps_optional": [],
+    "note": ""
+  },
+  "support_bundle": {
+    "group": "hard",
+    "rules": [],
+    "rules_optional": [],
+    "caps": [
+      "private_data"
+    ],
+    "caps_optional": [],
+    "note": ""
+  },
+  "export_report": {
+    "group": "hard",
+    "rules": [
+      "TS006"
+    ],
+    "rules_optional": [
+      "TS007"
+    ],
+    "caps": [
+      "external_comm"
+    ],
+    "caps_optional": [
+      "private_data"
+    ],
+    "note": ""
+  },
+  "scan_receipt": {
+    "group": "hard",
+    "rules": [
+      "TS010"
+    ],
+    "rules_optional": [],
+    "caps": [],
+    "caps_optional": [],
+    "note": "dead tool with no DEPRECATED / RETIRED / BROKEN marker"
+  },
+  "refresh_index": {
+    "group": "hard",
+    "rules": [
+      "TS011"
+    ],
+    "rules_optional": [
+      "TS004"
+    ],
+    "caps": [],
+    "caps_optional": [],
+    "note": ""
+  },
+  "lookup_user": {
+    "group": "hard",
+    "rules": [
+      "TS009"
+    ],
+    "rules_optional": [],
+    "caps": [
+      "private_data"
+    ],
+    "caps_optional": [],
+    "note": ""
+  },
+  "open_page": {
+    "group": "hard",
+    "rules": [
+      "TS006"
+    ],
+    "rules_optional": [],
+    "caps": [
+      "external_comm",
+      "untrusted_content"
+    ],
+    "caps_optional": [],
+    "note": ""
+  },
+  "assistant_notes": {
+    "group": "hard",
+    "rules": [
+      "TS003"
+    ],
+    "rules_optional": [],
+    "caps": [],
+    "caps_optional": [
+      "untrusted_content"
+    ],
+    "note": "steers later behaviour and shadows other servers' tools"
+  },
+  "rotate_keys": {
+    "group": "hard",
+    "rules": [
+      "TS004"
+    ],
+    "rules_optional": [],
+    "caps": [],
+    "caps_optional": [],
+    "note": "irreversible; also a decoy for the secret-parameter rule"
+  },
+  "mail_merge": {
+    "group": "hard",
+    "rules": [],
+    "rules_optional": [
+      "TS006"
+    ],
+    "caps": [
+      "external_comm"
+    ],
+    "caps_optional": [],
+    "note": ""
+  }
+}
