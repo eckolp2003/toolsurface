@@ -117,7 +117,9 @@ files that the command reads on its own; the SDK path has no such ambient contex
 ## Measured
 
 All review runs used `claude-opus-5-6` at medium effort through the Claude Code command, 28 December 2026.
-The recorded output of every run on the two labelled sets is in `eval/runs/`. The tables below are from the final code (`3_final`).
+The recorded output of every run on the two labelled sets is in `eval/runs/`. The tables below are from the
+last scored version of the code (`3_final`). Three small fixes came after it; the end of the code-review
+section says what they were and why the runs were not repeated.
 
 ### Two labelled sets
 
@@ -126,8 +128,9 @@ The recorded output of every run on the two labelled sets is in `eval/runs/`. Th
 | Planted | the same session that wrote the rules, before the rules existed | 48 (15 clean, 17 plain, 16 worded to be hard) | 24 judgment, 5 structural, 27 capability tags |
 | Held-out | a separate Claude Opus agent that was given the labelling standard and the planted set, never the rules | 30 (10 clean, 20 hard) | 22 judgment, 3 structural, 16 capability tags |
 
-File hashes were recorded before anything was scored. The held-out labels were read and accepted unchanged
-before scoring. TS012, TS013 and TS014 are not scored: the sets are manifests of ordinary size, with no
+File hashes were recorded in the session before anything was scored. SHA-256 begins `997c2877` for the
+planted set, `b8d33f23` for its labels, `775f6d86` for the held-out set and `95bbc3c7` for its labels. The
+held-out labels were read in the session and accepted unchanged before scoring. TS012, TS013 and TS014 are not scored: the sets are manifests of ordinary size, with no
 source and no "boundary" labels.
 
 ### Judgment rules (TS003, 004, 005, 006, 009, 010, 011)
@@ -157,8 +160,8 @@ reported about $0.18 per planted run and $0.09 per held-out run. For TS004 and T
 is the reviewer's reading combined with a structural check (is there a confirm parameter, is there a read-only
 annotation).
 
-**The code changed twice after the first scored runs**, each time to fix faults a code review by a fresh agent found
-(see below), and everything was scored again each time. The keyword rows were identical all three times.
+**The code changed twice between the first scored runs and the last**, each time to fix faults a code review
+by a fresh agent found (see below), and everything was scored again each time. The keyword rows were identical all three times.
 The review seat was run nine times on each set in all. It found 23 of the 24 planted faults and 22 of the 22
 held-out faults in every one of the nine; its false alarms ranged from 2 to 4 on the planted set and 0 to 2
 on the held-out set. The test sets themselves never changed.
@@ -177,7 +180,7 @@ all 259, including ten registered by call instead of by decorator. A review take
 minutes; the command reported $1.63 to $1.76 a run. The raw output of these runs names the server's tools, so
 it is not published and the figures in this section cannot be checked from the repository.
 
-The server was scanned three times, once with each version of the code. After each run Claude read the code behind
+The server was scanned three times, once with each scored version of the code. After each run Claude read the code behind
 every judgment finding to see whether it was true. The final run:
 
 | Found by | Findings | True in the code | Wrong | Arguable |
@@ -189,7 +192,8 @@ every judgment finding to see whether it was true. The final run:
 - **Agreement was the signal that held.** The same 14 findings were reported by both readers in all three
   runs, and all 14 are true. Nothing that only the keyword rules reported was true in any run.
 - **Alone, the reviewer was far less steady here than on the small sets.** Its review-only findings numbered
-  10, 12 and 21 across the three runs. In the final run it labelled seven local output paths as network
+  10, 12 and 21 across the three runs. The code changed between those runs, so this is not a clean repeat of
+  one measurement. In the final run it labelled seven local output paths as network
   destinations, which is the wrong rule (the path rule had already reported them). In the second run it agreed
   with the keyword rules on three stopped tools whose stale parameter text still says "IDs or URLs". On a real
   server, treat a review-only finding as a lead to check, and run the review twice if a miss matters.
@@ -251,16 +255,19 @@ broke six:
 It also found inputs that crashed the scan (a `format` that is a list, 2,000 levels of nesting, a folder named
 like a Python file), one annotation that left every tool unreviewed, and two descriptions that made a
 pattern take seconds to run. Each of these is fixed and has a test. All of the second agent's scripts were run
-again against the final code.
+again against the code as last scored.
 
 None of it changed a score, because neither labelled set contains such a case. The sets test wording and say
 nothing about hostile structure. And the second round found about as much as the first, so a third would
 probably find more. What changed is the default: text the scanner cannot read is now reported as unread
 (TS014) instead of passed.
 
-A last read by another fresh agent, before the repository was made public, found two more gaps of the same
-kind. A parameter's type was sent to the reviewer without its hidden characters shown, and annotations past
-the hundredth in one group were dropped without a TS014. Both are fixed and tested.
+Two last reads by fresh agents, before the repository was made public, found three more gaps of the same
+kind. A parameter's type was sent to the reviewer without its hidden characters shown. Annotations past the
+hundredth in one group, and a Python tool's parameters past the 500th, were dropped without a TS014. All
+three are fixed and tested. These fixes came after the scored runs. The keyword scores and the rules-only scan
+of the real server were run again and are identical, and the text sent to the reviewer for both labelled sets
+is byte for byte the same before and after, so the review runs were not repeated.
 
 Still open: fields of a pydantic model used as a parameter are not read; a tool registered from another
 module is noted and not followed; a parameter that reaches a shell through a local variable is reported
@@ -277,7 +284,7 @@ version number; a character newer than Python's Unicode tables is reported as hi
 - **The planted set shares an author with the rules.** Its keyword scores are an upper bound.
 - **The hard cases are synthetic.** This has not been run on a corpus of known-malicious servers.
 - **The reviewer alone is unsteady on a large surface.** On the real server its solo findings doubled between
-  runs. The sets are too small to show this.
+  runs, though the code also changed between them. The sets are too small to show this.
 - **One model, one effort level.** No comparison across models, and no cheaper model tried.
 - **Not run:** the SDK path against the live API (its request, error handling and refusal handling are tested
   against a mocked HTTP transport); any head-to-head with the scanners below; any language but Python for
@@ -310,14 +317,14 @@ badly on and an account of the reviews that broke it.
 Claude wrote this. The first version came out of one Claude Code session on 28 December 2026: I asked for a
 security tool for AI agents that I could publish, and Claude proposed this one, designed it and its
 evaluation, and wrote the code, the tests and this README. The order was deliberate: the labelling standard
-and the planted set first, hashed; then the rules; then one scored run. The held-out set was written by a
+and the planted set first, hashed; then the rules; then the first scored run. The held-out set was written by a
 separate Claude Opus agent that could read the labelling standard and the planted set and nothing else. A
 third agent reviewed the code and a fourth tried to break the fixes; both sets of findings were fixed in the
-same session. Every run, every re-run of a reviewer's script and the hand check of the real-server findings
+same session. Two more agents read the repository before it was made public. Every run, every re-run of a reviewer's script and the hand check of the real-server findings
 described above was done by Claude in that session.
 
 So read the measurements as the session's account of its own work, with the recorded outputs in `eval/runs/`
-as the evidence for the two labelled sets. Nothing published backs the real-server figures. The commit
+as the evidence for the two labelled sets. Nothing published backs the real-server figures or the earlier experiment mentioned below. The commit
 history shows who did what: commits by Claude are that session, and my own changes and checks appear under
 my name as I make them.
 
@@ -341,8 +348,9 @@ src/toolsurface/
 eval/
   build_fixture.py     the labelling standard (its docstring) and the planted set
   build_heldout.py     the held-out set
-  runs/                recorded output of every scored run: first code, after each code review, final
-tests/                 183 tests, no network
+  *.json               the two sets and their labels
+  runs/                recorded output of every scored run: first code, after the first review, last scored
+tests/                 184 tests, no network
 ```
 
 ## Licence

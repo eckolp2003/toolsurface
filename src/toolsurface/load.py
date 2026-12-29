@@ -463,7 +463,10 @@ def _from_function(node: ast.FunctionDef | ast.AsyncFunctionDef, options: dict, 
     positional = args.posonlyargs + args.args
     defaults = [None] * (len(positional) - len(args.defaults)) + list(args.defaults)
     params: list[Param] = []
-    for arg, default in [*zip(positional, defaults), *zip(args.kwonlyargs, args.kw_defaults)][:_MAX_PARAMS]:
+    declared = [*zip(positional, defaults), *zip(args.kwonlyargs, args.kw_defaults)]
+    if len(declared) > _MAX_PARAMS:
+        budget.cut(f"has {len(declared):,} parameters; the first {_MAX_PARAMS} are read")
+    for arg, default in declared[:_MAX_PARAMS]:
         if not _injected(arg):
             param = _param(arg, default, arg_docs)
             param.description = budget.take(param.description)

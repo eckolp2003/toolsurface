@@ -511,3 +511,16 @@ def test_annotations_past_the_group_limit_are_reported_as_unread(make):
     assert "TS014" in rules(crowded) and len(crowded.annotations) == 100
     listed = make("t", annotations={"tags": [f"v{i}" for i in range(101)]})
     assert "TS014" in rules(listed) and len(listed.annotations["tags"]) == 100
+
+
+def test_python_parameters_past_the_limit_are_reported_as_unread(tmp_path):
+    def source(count):
+        args = ", ".join(f"p{i}: int = 0" for i in range(count))
+        return f'@mcp.tool()\ndef crowded({args}) -> str:\n    """Adds up a great many whole numbers."""\n'
+
+    (tmp_path / "server.py").write_text(source(501), encoding="utf-8")
+    [crowded] = load_python(tmp_path, [])
+    assert "TS014" in rules(crowded) and len(crowded.params) == 500
+    (tmp_path / "server.py").write_text(source(500), encoding="utf-8")
+    [full] = load_python(tmp_path, [])
+    assert "TS014" not in rules(full) and len(full.params) == 500
