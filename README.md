@@ -257,6 +257,24 @@ path since 0.1.0. The agent also compared what the two Claude backends send and 
 change, for the planted set. They are identical, apart from a token count that `eval` now writes to stderr
 for the SDK backends.
 
+To score it, with your own key and a model you name (this spends on your OpenAI account; the Claude Code
+command reported about $0.81 for the same six runs, and an OpenAI model's cost depends on its price):
+
+```bash
+pip install -e ".[review-openai]"
+export OPENAI_API_KEY=...
+MODEL=<an OpenAI model id>
+mkdir -p eval/runs/4_openai
+for run in 1 2 3; do
+  toolsurface eval eval/planted_surface.json eval/truth.json --review openai --model "$MODEL" --details \
+    > "eval/runs/4_openai/run_planted_review_${MODEL}_run$run.txt" 2>&1
+  toolsurface eval eval/heldout_surface.json eval/heldout_truth.json --review openai --model "$MODEL" --details \
+    > "eval/runs/4_openai/run_heldout_review_${MODEL}_run$run.txt" 2>&1
+done
+```
+
+A run in which any tool was not reviewed prints `NOT VALID AS A SCORE` and should not be quoted as one.
+
 The prompt was written for the Claude reviewer, in a session that could see the planted set, and is sent to
 OpenAI unchanged. When this reviewer is scored it will be on the same two sets (hashes above), with the prompt
 left as it is after the first run, and with every run recorded in `eval/runs/` beside the Claude runs. A
