@@ -46,8 +46,9 @@ def to_json(result: Scan) -> str:
             "findings": [asdict(f) for f in result.findings],
             "capabilities": result.caps,
             "unreviewed": result.review.unreviewed if result.review else None,
-            "review": {"backend": result.review.backend, "model": result.review.model,
-                       "served": result.review.served, "calls": result.review.calls} if result.review else None,
+            "review": {"backend": result.review.backend, "reviewer": result.review.reviewer,
+                       "model": result.review.model, "served": result.review.served,
+                       "calls": result.review.calls} if result.review else None,
         },
         indent=2,
     )
@@ -58,8 +59,12 @@ def to_markdown(result: Scan, title: str = "Tool surface audit") -> str:
     reviewed = "deterministic rules only"
     if result.review:
         done = len(result.review.labels)
-        answered = f", answered by {', '.join(result.review.served)}" if result.review.served else ""
-        reviewed = (f"deterministic rules, plus a Claude review of {done} of {len(result.tools)} tool names "
+        # The name of the model that answered comes from the API's reply, so it is escaped like any other text.
+        served = ", ".join(_safe(name, 80) for name in result.review.served)
+        answered = f", answered by {served}" if served else ""
+        who = result.review.reviewer
+        reviewed = (f"deterministic rules, plus {'an' if who[:1] in 'AEIOU' else 'a'} {who} review of "
+                    f"{done} of {len(result.tools)} tool names "
                     f"(asked {result.review.model} through {result.review.backend}{answered}, "
                     f"{result.review.calls} calls)")  # fmt: skip
     lines += [f"{len(result.tools)} tools read. Checked with {reviewed}.", ""]

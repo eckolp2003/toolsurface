@@ -5,4 +5,4 @@ from .model import CAPS, Finding, Param, Tool
 from .scan import Scan, scan
 
 __all__ = ["CAPS", "Finding", "Param", "Scan", "Tool", "load", "load_manifest", "load_python", "scan"]
-__version__ = "0.1.0"
+__version__ = "0.2.0"
